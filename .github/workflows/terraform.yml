@@ -1,0 +1,76 @@
+name: Terraform 3-Env Pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write   # needed for OIDC login to Azure
+  contents: read
+
+env:
+  ARM_USE_OIDC: "true"
+  ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+  ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+  ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+jobs:
+  # ---------- Pull request: plan all 3 environments ----------
+  plan:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env: [dev, test, prod]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform fmt
+        run: terraform fmt -check
+
+      - name: Terraform init
+        run: terraform init -backend-config="key=${{ matrix.env }}.tfstate"
+
+      - name: Terraform validate
+        run: terraform validate
+
+      - name: Terraform plan
+        run: terraform plan -var-file=envs/${{ matrix.env }}.tfvars
+
+  # ---------- Push to main: dev, then test, then prod ----------
+  apply-dev:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform init -backend-config="key=dev.tfstate"
+      - run: terraform plan -var-file=envs/dev.tfvars -out=tfplan
+      - run: terraform apply -auto-approve tfplan
+
+  apply-test:
+    needs: apply-dev
+    runs-on: ubuntu-latest
+    environment: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform init -backend-config="key=test.tfstate"
+      - run: terraform plan -var-file=envs/test.tfvars -out=tfplan
+      - run: terraform apply -auto-approve tfplan
+
+  apply-prod:
+    needs: apply-test
+    runs-on: ubuntu-latest
+    environment: prod
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform init -backend-config="key=prod.tfstate"
+      - run: terraform plan -var-file=envs/prod.tfvars -out=tfplan
+      - run: terraform apply -auto-approve tfplan
